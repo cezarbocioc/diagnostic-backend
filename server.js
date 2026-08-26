@@ -11,106 +11,62 @@ app.use(express.json());
 const upload = multer({ storage: multer.memoryStorage() });
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
-// Health check endpoint
 app.get('/', (req, res) => {
-  res.json({ status: 'live', service: 'Visual Diagnostic Concierge API' });
+  res.json({ status: 'live' });
 });
 
 app.post('/api/diagnose', upload.single('photo'), async (req, res) => {
   try {
-    if (!req.file) return res.status(400).json({ error: 'No image provided' });
+    if (!req.file) return res.status(400).json({ error: 'No image uploaded' });
 
     const imageBase64 = req.file.buffer.toString('base64');
     const mimeType = req.file.mimetype || 'image/jpeg';
 
-    const systemPrompt = `You are an expert diagnostic technician for domestic appliances (boilers, heat pumps, white goods) and automotive dashboards.
-Analyze the provided image and return a JSON object with this EXACT structure:
+    const prompt = `You are an expert diagnostic technician for home boilers and automotive dashboards.
+Analyze the image and return a JSON object with this EXACT structure:
 {
-  "identification": {
-    "brand": "string",
-    "model_name": "string"
-  },
-  "fault_analysis": {
-    "raw_code_detected": "string (e.g. F.75, EA, P0300, or Visual Low Pressure)",
-    "plain_english_summary": "string explaining what is wrong in plain English"
-  },
+  "identification": { "brand": "string", "model_name": "string" },
+  "fault_analysis": { "raw_code_detected": "string", "plain_english_summary": "string" },
   "triage": {
-    "severity": "SAFE_DIY" | "CAUTION_DIY" | "PROFESSIONAL_REQUIRED",
-    "diy_allowed": boolean,
-    "estimated_repair_time_mins": integer,
-    "estimated_repair_cost_range_gbp": { "min": integer, "max": integer },
+    "severity": "SAFE_DIY",
+    "diy_allowed": true,
+    "estimated_repair_time_mins": 15,
+    "estimated_repair_cost_range_gbp": { "min": 0, "max": 0 },
     "diy_instructions": [
-      {
-        "step_number": 1,
-        "instruction": "string",
-        "safety_warning": "optional string or empty"
-      }
+      { "step_number": 1, "instruction": "Step 1 instruction", "safety_warning": "" }
     ]
   },
   "trade_dispatch": {
-    "trade_type_required": "GAS_SAFE_ENGINEER" | "AUTO_ELECTRICIAN" | "MECHANIC" | "PLUMBER",
-    "urgency": "LOW" | "MEDIUM" | "HIGH" | "EMERGENCY",
-    "likely_replacement_parts": ["string"],
-    "copy_paste_quote_request": "string ready for SMS/WhatsApp"
+    "trade_type_required": "GAS_SAFE_ENGINEER",
+    "urgency": "LOW",
+    "likely_replacement_parts": ["Part name"],
+    "copy_paste_quote_request": "Quote text ready for contractor"
   }
 }
-Return ONLY pure JSON. Do not include markdown code blocks or commentary.`;
+Severity options: SAFE_DIY, CAUTION_DIY, PROFESSIONAL_REQUIRED.
+Return ONLY raw JSON, no markdown backticks.`;
 
-    const promptPayload = {
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
       contents: [
         {
           role: 'user',
           parts: [
-            { text: systemPrompt },
-            {
-              inlineData: {
-                data: imageBase64,
-                mimeType: mimeType
-              }
-            }
+            { text: prompt },
+            { inlineData: { data: imageBase64, mimeType: mimeType } }
           ]
         }
       ],
-      config: {
-        responseMimeType: "application/json"
-      }
-    };
+      config: { responseMimeType: "application/json" }
+    });
 
-    const modelsToTry = ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'];
-    let lastError = null;
-    let responseText = null;
-
-    for (const modelName of modelsToTry) {
-      try {
-        console.log(`Diagnosing using ${modelName}...`);
-        const response = await ai.models.generateContent({
-          model: modelName,
-          ...promptPayload
-        });
-        responseText = response.text;
-        console.log(`Diagnosis successful with ${modelName}`);
-        break;
-      } catch (err) {
-        console.warn(`Model ${modelName} error:`, err.message || err);
-        lastError = err;
-      }
-    }
-
-    if (!responseText) {
-      throw lastError || new Error('All model fallbacks failed');
-    }
-
-    // Clean potential backticks if returned
-    const cleanedText = responseText.replace(/```json/g, '').replace(/```/g, '').trim();
-    const result = JSON.parse(cleanedText);
-    res.json(result);
+    const cleaned = response.text.replace(/```json/g, '').replace(/```/g, '').trim();
+    res.json(JSON.parse(cleaned));
   } catch (err) {
-    console.error('Final Backend Error:', err);
-    res.status(500).json({ error: 'Diagnosis failed: ' + (err.message || 'Server error') });
+    console.error('API Error:', err);
+    res.status(500).json({ error: err.message || 'Diagnosis failed' });
   }
 });
 
 const PORT = process.env.PORT || 5000;
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Backend running on port ${PORT}`);
-});
+app.listen(PORT, '0.0.0.0', () => console.log(`Live on port ${PORT}`));
