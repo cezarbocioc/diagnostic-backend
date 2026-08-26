@@ -1,29 +1,30 @@
 const express = require('express');
 const cors = require('cors');
-const multer = require('multer');
 const { GoogleGenAI } = require('@google/genai');
 require('dotenv').config();
 
 const app = express();
 app.use(cors());
-app.use(express.json());
+// Allow up to 20MB Base64 image payloads
+app.use(express.json({ limit: '20mb' }));
 
-const upload = multer({ storage: multer.memoryStorage() });
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
 app.get('/', (req, res) => {
   res.json({ status: 'live' });
 });
 
-app.post('/api/diagnose', upload.single('photo'), async (req, res) => {
+app.post('/api/diagnose', async (req, res) => {
   try {
-    if (!req.file) return res.status(400).json({ error: 'No image uploaded' });
+    const { imageBase64, mimeType } = req.body;
+    if (!imageBase64) {
+      return res.status(400).json({ error: 'No image provided' });
+    }
 
-    const imageBase64 = req.file.buffer.toString('base64');
-    const mimeType = req.file.mimetype || 'image/jpeg';
+    console.log('Received image payload. Calling Gemini...');
 
-    const prompt = `You are an expert diagnostic technician for home boilers and automotive dashboards.
-Analyze the image and return a JSON object with this EXACT structure:
+    const prompt = `You are an expert diagnostic technician for domestic appliances (boilers) and automotive dashboards.
+Analyze the provided image and return a JSON object with this EXACT structure:
 {
   "identification": { "brand": "string", "model_name": "string" },
   "fault_analysis": { "raw_code_detected": "string", "plain_english_summary": "string" },
@@ -44,7 +45,7 @@ Analyze the image and return a JSON object with this EXACT structure:
   }
 }
 Severity options: SAFE_DIY, CAUTION_DIY, PROFESSIONAL_REQUIRED.
-Return ONLY raw JSON, no markdown backticks.`;
+Return ONLY valid JSON.`;
 
     const response = await ai.models.generateContent({
       model: 'gemini-2.5-flash',
@@ -53,7 +54,12 @@ Return ONLY raw JSON, no markdown backticks.`;
           role: 'user',
           parts: [
             { text: prompt },
-            { inlineData: { data: imageBase64, mimeType: mimeType } }
+            {
+              inlineData: {
+                data: imageBase64,
+                mimeType: mimeType || 'image/jpeg'
+              }
+            }
           ]
         }
       ],
@@ -61,9 +67,10 @@ Return ONLY raw JSON, no markdown backticks.`;
     });
 
     const cleaned = response.text.replace(/```json/g, '').replace(/```/g, '').trim();
+    console.log('Gemini returned diagnosis successfully.');
     res.json(JSON.parse(cleaned));
   } catch (err) {
-    console.error('API Error:', err);
+    console.error('API Error:', err.message || err);
     res.status(500).json({ error: err.message || 'Diagnosis failed' });
   }
 });
